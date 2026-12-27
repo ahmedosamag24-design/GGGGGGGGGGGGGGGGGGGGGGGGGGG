@@ -1,0 +1,131 @@
+const { Client, GatewayIntentBits, EmbedBuilder } = require('discord.js');
+const axios = require('axios');
+const fs = require('fs');
+
+const client = new Client({
+    intents: [
+        GatewayIntentBits.Guilds,
+        GatewayIntentBits.GuildMessages,
+        GatewayIntentBits.MessageContent
+    ]
+});
+
+const TOKEN = 'MTU4Njc5ODYwMDg3OTM0MTcwMA.GPO8lZ.Y9UsZTiB9j-B0OSNBixvECxDsP-b2dNBWHg5Dw'; // حط توكن بوتك هنا
+
+// ملف جافاسكريبت لحفظ القنوات والروم
+const DATA_FILE = './kickData.json';
+
+// تحميل البيانات أو إنشاء ملف جديد
+let data = {
+    channelId: null, // الروم اللي هينزل فيها الإشعار
+    kickChannels: [] // لستة قنوات كيك
+};
+
+if (fs.existsSync(DATA_FILE)) {
+    data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+} else {
+    fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
+}
+
+function saveData() {
+    fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
+}
+
+client.once('ready', () => {
+    console.log(`Kick Notifier Bot is online as ${client.user.tag}!`);
+    // فحص البثوث كل دقيقتين (120000 مللي ثانية)
+    setInterval(checkKickStreams, 120000);
+});
+
+// أوامر الإدارة لإضافة وحذف القنوات وتحديد روم الإشعارات
+client.on('messageCreate', async message => {
+    if (message.author.bot) return;
+
+    const args = message.content.split(' ');
+    const command = args[0];
+
+    // +setc #channel أو أيدي الروم
+    if (command === '+setc') {
+        const targetChannel = message.mentions.channels.first() || args[1];
+        if (!targetChannel) return message.reply('❌ حدد الروم صح! مثل: `+setc #notifications`');
+        
+        data.channelId = typeof targetChannel === 'string' ? targetChannel : targetChannel.id;
+        saveData();
+        return message.reply(`✅ تم تحديد روم الإشعارات بنجاح!`);
+    }
+
+    // +addc https://kick.com/username
+    if (command === '+addc') {
+        const kickLink = args[1];
+        if (!kickLink || !kickLink.includes('kick.com/')) return message.reply('❌ حط لينك قناة كيك صح! مثل: `+addc https://kick.com/username`');
+        
+        // استخراج اسم المستخدم من اللينك
+        const username = kickLink.split('kick.com/')[1].replace('/', '').toLowerCase();
+        
+        if (data.kickChannels.includes(username)) {
+            return message.reply(`⚠️ القناة دي مضافة بالفعل في القائمة!`);
+        }
+
+        data.kickChannels.push(username);
+        saveData();
+        return message.reply(`✅ تمت إضافة قناة كيك: **${username}** بنجاح!`);
+    }
+
+    // +removec https://kick.com/username
+    if (command === '+removec') {
+        const kickLink = args[1];
+        if (!kickLink || !kickLink.includes('kick.com/')) return message.reply('❌ حط لينك قناة كيك صح! مثل: `+removec https://kick.com/username`');
+        
+        const username = kickLink.split('kick.com/')[1].replace('/', '').toLowerCase();
+        
+        const index = data.kickChannels.indexOf(username);
+        if (index > -1) {
+            data.kickChannels.splice(index, 1);
+            saveData();
+            return message.reply(`🗑️ تم إزالة قناة كيك: **${username}** بنجاح!`);
+        } else {
+            return message.reply(`❌ مش متسجلة أصلاً في القائمة!`);
+        }
+    }
+});
+
+// وظيفة فحص البثوث على كيك
+async function checkKickStreams() {
+    if (!data.channelId || data.kickChannels.length === 0) return;
+
+    const channel = client.channels.cache.get(data.channelId);
+    if (!channel) return;
+
+    for (const username of data.kickChannels) {
+        try {
+            // استخدام API كيك العامة لجلب معلومات اليوزر والبث
+            const response = await axios.get(`https://kick.com/api/v1/channels/${username}`);
+            const channelData = response.data;
+
+            // التأكد إذا كان البث شغال
+            if (channelData && channelData.livestream) {
+                const stream = channelData.livestream;
+                
+                const embed = new EmbedBuilder()
+                    .setTitle(`🔴 ${username} فتح بث حالا على Kick!`)
+                    .setDescription(`**${stream.session_title || 'بدون عنوان'}**`)
+                    .addFields(
+                        { name: '🎮 اللعبة / الفئة', value: stream.categories && stream.categories[0] ? stream.categories[0].name : 'غير محدد', inline: true },
+                        { name: '👀 المشاهدين', value: `${stream.viewer_count || 0}`, inline: true }
+                    )
+                    .setURL(`https://kick.com/${username}`)
+                    .setImage(stream.thumbnail ? stream.thumbnail.url : null)
+                    .setColor('#53fc18') // لون كيك الأخضر الشهير
+                    .setFooter({ text: 'Wins RP Kick Notifier' });
+
+                // إرسال الإشعار في الروم المحددة
+                await channel.send({ content: `🚨 @everyone **${username}** فتح لايف يا شباب!`, embeds: [embed] });
+            }
+        } catch (error) {
+            // لو القناة مش موجودة أو حصل خطأ في الطلب
+            console.error(`Error checking kick channel ${username}:`, error.message);
+        }
+    }
+}
+
+client.login(TOKEN);
